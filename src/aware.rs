@@ -57,13 +57,21 @@ fn footer(me: &str, overflow: usize) -> String {
 
 pub fn block(config: &Value, me_id: &str, tail: usize, dir: Option<&str>) -> Option<String> {
     let views = crate::session::collect(config, me_id, tail, dir);
-    let others: Vec<&View> = views.iter().filter(|v| !v.me && v.status.fresh()).collect();
+    let mut others: Vec<&View> = views.iter().filter(|v| !v.me && v.status.fresh()).collect();
     if others.is_empty() {
         return None;
     }
-    let me = views
-        .iter()
-        .find(|v| v.me)
+    let current = views.iter().find(|v| v.me);
+    let nearby = |v: &View| {
+        current.is_some_and(|own| {
+            !own.cwd.is_empty() && !v.cwd.is_empty() && {
+                let here = std::path::Path::new(&own.cwd);
+                here.starts_with(&v.cwd) || std::path::Path::new(&v.cwd).starts_with(here)
+            }
+        })
+    };
+    others.sort_by_key(|v| (!nearby(v), v.claim.is_empty(), &v.id));
+    let me = current
         .map(|v| v.handle())
         .unwrap_or_else(|| short_for(config, me_id));
     let header = format!(
@@ -79,10 +87,12 @@ pub fn block(config: &Value, me_id: &str, tail: usize, dir: Option<&str>) -> Opt
         if !v.claim.is_empty() {
             candidate.push(format!("  claim: {}", v.claim));
         }
-        if let Some(r) = entry_recap(v) {
-            candidate.push(r);
+        if nearby(v) {
+            if let Some(r) = entry_recap(v) {
+                candidate.push(r);
+            }
+            candidate.extend(entry_tail(v));
         }
-        candidate.extend(entry_tail(v));
         let mut accepted = false;
         for line in candidate {
             let used = render(&lines, &me, others.len().saturating_sub(shown)).len();
