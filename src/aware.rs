@@ -43,7 +43,7 @@ fn footer(me: &str, overflow: usize) -> String {
         ));
     }
     out.push_str(&format!(
-        "Message one: comms_send {{\"to\":\"<name>\",\"text\":\"...\"}} — the name shown, a short id, a pid or a cwd substring all resolve; add \"mode\":\"kickstart\" to direct. Claim what you are editing: comms_status {{\"text\":\"...\"}}. You are {me}."
+        "Message one: `kit comms_send --to <name> --text ...` (the name shown, a short id, a pid or a cwd substring all resolve; add `--mode kickstart` to direct). Claim what you are editing: `kit comms_status --text ...`. You are {me}."
     ));
     out
 }
