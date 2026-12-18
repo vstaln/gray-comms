@@ -83,11 +83,12 @@ pub static MANIFEST: LazyLock<Value> = LazyLock::new(|| {
             {
                 "name": "comms_who",
                 "label": "Comms Who",
-                "description": "List agents on the mesh (or the members of one room) with live presence: active/idle/busy while connected, offline otherwise.",
+                "description": "List agents on the mesh (or the members of one room) with live presence: active/idle/busy while connected, offline otherwise. Offline agents are only counted unless `all` is set or a room is given.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "room": {"type": "string", "description": "Restrict to members of this room"}
+                        "room": {"type": "string", "description": "Restrict to members of this room"},
+                        "all": {"type": "boolean", "description": "Also list offline agents by name"}
                     }
                 }
             },
@@ -534,8 +535,13 @@ fn run_tool(
             if agents.is_empty() {
                 return Ok("no agents".to_string());
             }
-            let lines: Vec<String> = agents
-                .iter()
+            let list_offline = args.get("room").and_then(Value::as_str).is_some()
+                || args.get("all").and_then(Value::as_bool).unwrap_or(false);
+            let (shown, hidden): (Vec<&Value>, Vec<&Value>) = agents.iter().partition(|a| {
+                list_offline || a.get("status").and_then(Value::as_str) != Some("offline")
+            });
+            let mut lines: Vec<String> = shown
+                .into_iter()
                 .map(|a| {
                     let name = a.get("name").and_then(Value::as_str).unwrap_or("?");
                     let status = a.get("status").and_then(Value::as_str).unwrap_or("?");
@@ -553,6 +559,12 @@ fn run_tool(
                     format!("{name} ({status}) {rooms}")
                 })
                 .collect();
+            if !hidden.is_empty() {
+                lines.push(format!(
+                    "{} offline agent(s) not listed; add --all to list them",
+                    hidden.len()
+                ));
+            }
             Ok(lines.join("\n"))
         }
         "comms_read" => {
