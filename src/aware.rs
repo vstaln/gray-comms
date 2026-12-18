@@ -35,13 +35,6 @@ fn entry_recap(v: &View) -> Option<String> {
     }
 }
 
-fn entry_tail(v: &View) -> Vec<String> {
-    v.tail
-        .iter()
-        .map(|l| format!("  {} {} {}", l.clock, l.glyph.ch(), l.text))
-        .collect()
-}
-
 fn footer(me: &str, overflow: usize) -> String {
     let mut out = String::new();
     if overflow > 0 {
@@ -91,7 +84,6 @@ pub fn block(config: &Value, me_id: &str, tail: usize, dir: Option<&str>) -> Opt
             if let Some(r) = entry_recap(v) {
                 candidate.push(r);
             }
-            candidate.extend(entry_tail(v));
         }
         let mut accepted = false;
         for line in candidate {
