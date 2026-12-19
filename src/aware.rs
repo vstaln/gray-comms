@@ -35,13 +35,6 @@ fn entry_recap(v: &View) -> Option<String> {
     }
 }
 
-fn entry_tail(v: &View) -> Vec<String> {
-    v.tail
-        .iter()
-        .map(|l| format!("  {} {} {}", l.clock, l.glyph.ch(), l.text))
-        .collect()
-}
-
 fn footer(me: &str, overflow: usize) -> String {
     let mut out = String::new();
     if overflow > 0 {
@@ -50,17 +43,13 @@ fn footer(me: &str, overflow: usize) -> String {
         ));
     }
     out.push_str(&format!(
-        "Message one: comms_send {{\"to\":\"<name>\",\"text\":\"...\"}} — the name shown, a short id, a pid or a cwd substring all resolve; add \"mode\":\"kickstart\" to direct. Claim what you are editing: comms_status {{\"text\":\"...\"}}. You are {me}."
+        "Message one: `kit comms_send --to <name> --text ...` (the name shown, a short id, a pid or a cwd substring all resolve; add `--mode kickstart` to direct). Claim what you are editing: `kit comms_status --text ...`. You are {me}."
     ));
     out
 }
 
 pub fn block(config: &Value, me_id: &str, tail: usize, dir: Option<&str>) -> Option<String> {
     let views = crate::session::collect(config, me_id, tail, dir);
-    let mut others: Vec<&View> = views.iter().filter(|v| !v.me && v.status.fresh()).collect();
-    if others.is_empty() {
-        return None;
-    }
     let current = views.iter().find(|v| v.me);
     let nearby = |v: &View| {
         current.is_some_and(|own| {
@@ -70,12 +59,19 @@ pub fn block(config: &Value, me_id: &str, tail: usize, dir: Option<&str>) -> Opt
             }
         })
     };
-    others.sort_by_key(|v| (!nearby(v), v.claim.is_empty(), &v.id));
+    let mut others: Vec<&View> = views
+        .iter()
+        .filter(|v| !v.me && v.status.fresh() && nearby(v))
+        .collect();
+    if others.is_empty() {
+        return None;
+    }
+    others.sort_by_key(|v| (v.claim.is_empty(), &v.id));
     let me = current
         .map(|v| v.handle())
         .unwrap_or_else(|| short_for(config, me_id));
     let header = format!(
-        "comms: {} other session(s) live. Check them before overlapping work; `gray-comms crew` for the full view.",
+        "comms: {} other session(s) live in this project. Check them before overlapping work; `gray-comms crew` for the full view.",
         others.len()
     );
     let mut lines: Vec<String> = vec![header];
@@ -87,11 +83,8 @@ pub fn block(config: &Value, me_id: &str, tail: usize, dir: Option<&str>) -> Opt
         if !v.claim.is_empty() {
             candidate.push(format!("  claim: {}", v.claim));
         }
-        if nearby(v) {
-            if let Some(r) = entry_recap(v) {
-                candidate.push(r);
-            }
-            candidate.extend(entry_tail(v));
+        if let Some(r) = entry_recap(v) {
+            candidate.push(r);
         }
         let mut accepted = false;
         for line in candidate {

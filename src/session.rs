@@ -124,6 +124,14 @@ impl View {
             self.run.clone()
         }
     }
+
+    pub fn label(&self) -> &str {
+        if self.run.is_empty() || self.run == self.id {
+            &self.short
+        } else {
+            &self.run
+        }
+    }
 }
 
 enum Block {
