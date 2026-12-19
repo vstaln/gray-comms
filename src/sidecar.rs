@@ -291,7 +291,7 @@ pub(crate) fn send_tool(
             }
             for v in others {
                 match crate::deliver::send(config, gray_bin, &v.id, &from, mode, &text) {
-                    Ok(sent) => out.push(format!("{} ({}) {}", v.short, v.id, sent.state)),
+                    Ok(sent) => out.push(format!("{} ({}) {}", v.label(), v.id, sent.state)),
                     Err(e) => out.push(format!("{} failed: {e}", v.short)),
                 }
             }
@@ -314,7 +314,7 @@ pub(crate) fn send_tool(
                 Ok(format!(
                     "sent as {} from {from}: {} ({}) queued for its next hook call ({} message(s) waiting, ttl {}m)",
                     mode.label(),
-                    v.short,
+                    v.label(),
                     v.id,
                     queued,
                     ttl / 60
@@ -325,7 +325,7 @@ pub(crate) fn send_tool(
                 Ok(format!(
                     "sent as {} from {from}: {} ({}) {} id {}",
                     mode.label(),
-                    v.short,
+                    v.label(),
                     v.id,
                     sent.state,
                     sent.id.chars().take(8).collect::<String>()
