@@ -10,6 +10,7 @@ pub mod claim;
 pub mod cli;
 pub mod client;
 pub mod config;
+pub mod crosswalk;
 pub mod daemon;
 pub mod deliver;
 pub mod doctor;
