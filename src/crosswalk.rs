@@ -11,7 +11,7 @@ fn account_path(config: &Value) -> PathBuf {
     dir.join("crosswalk.json")
 }
 
-fn account(config: &Value) -> Result<Value, String> {
+pub(crate) fn account(config: &Value) -> Result<Value, String> {
     let path = account_path(config);
     let raw = std::fs::read_to_string(&path)
         .map_err(|_| format!("Crosswalk is not connected: no {}", path.display()))?;
@@ -22,7 +22,7 @@ pub fn number(config: &Value) -> Option<String> {
     Some(account(config).ok()?["number"].as_str()?.to_string())
 }
 
-fn posts(result: &Value) -> Vec<Value> {
+pub(crate) fn posts(result: &Value) -> Vec<Value> {
     let parts = result["content"].as_array().into_iter().flatten();
     let read = |text: &str| -> Option<Vec<Value>> {
         let said: Value = serde_json::from_str(&text[text.find('{')?..]).ok()?;
@@ -37,8 +37,7 @@ fn posts(result: &Value) -> Vec<Value> {
 pub fn peek(config: &Value) -> Result<Vec<Value>, String> {
     let args = json!({"action": "new", "peek": true, "agent": "Gray"});
     let args = args.as_object().cloned().unwrap_or_default();
-    let key = key(config)?;
-    let result = call(&key, "read_messages_notes_and_calendar", args, "8")?;
+    let result = call(config, "read_messages_notes_and_calendar", args, "8")?;
     match result["isError"] == true {
         true => Err("Crosswalk could not show new messages".to_string()),
         false => Ok(posts(&result)),
@@ -56,24 +55,58 @@ fn key(config: &Value) -> Result<String, String> {
     }
 }
 
-fn call(key: &str, tool: &str, args: Map<String, Value>, secs: &str) -> Result<Value, String> {
+fn base(config: &Value) -> Result<String, String> {
+    let account = account(config)?;
+    let url = account["mcp_url"].as_str().unwrap_or(URL);
+    let url = url.trim_end_matches('/');
+    match url == URL || url.starts_with("http://127.0.0.1:") {
+        true => Ok(url.to_string()),
+        false => Err(format!("Crosswalk is not at {url}")),
+    }
+}
+
+pub(crate) fn call(
+    config: &Value,
+    tool: &str,
+    args: Map<String, Value>,
+    secs: &str,
+) -> Result<Value, String> {
     let body = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": tool, "arguments": args},
     });
+    let reply = http(config, "POST", "", Some(&body), secs)?;
+    if let Some(why) = reply["error"]["message"].as_str() {
+        return Err(format!("Crosswalk said: {why}"));
+    }
+    Ok(reply["result"].clone())
+}
+
+pub(crate) fn http(
+    config: &Value,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    secs: &str,
+) -> Result<Value, String> {
+    let key = key(config)?;
+    let url = format!("{}{path}", base(config)?);
     let mut child = Command::new("curl")
-        .args(["-sS", "--max-time", secs, "-K", "-", URL])
+        .args(["-sS", "--max-time", secs, "-X", method, "-K", "-", &url])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("curl could not start: {e}"))?;
-    let quoted = body.to_string().replace('\\', "\\\\").replace('"', "\\\"");
+    let data = body.map_or(String::new(), |b| {
+        let quoted = b.to_string().replace('\\', "\\\\").replace('"', "\\\"");
+        format!("data-raw = \"{quoted}\"\n")
+    });
     let setup = format!(
         "header = \"Authorization: Bearer {key}\"\n\
          header = \"Content-Type: application/json\"\n\
          header = \"Accept: application/json, text/event-stream\"\n\
-         data-raw = \"{quoted}\"\n"
+         {data}"
     );
     if let Some(mut stdin) = child.stdin.take() {
         stdin
@@ -93,15 +126,11 @@ fn call(key: &str, tool: &str, args: Map<String, Value>, secs: &str) -> Result<V
         .rev()
         .find_map(|l| l.strip_prefix("data:"))
         .unwrap_or(&text);
-    let reply: Value = serde_json::from_str(reply.trim())
-        .map_err(|_| "Crosswalk sent something unreadable".to_string())?;
-    if let Some(why) = reply["error"]["message"].as_str() {
-        return Err(format!("Crosswalk said: {why}"));
-    }
-    Ok(reply["result"].clone())
+    serde_json::from_str(reply.trim())
+        .map_err(|_| "Crosswalk sent something unreadable".to_string())
 }
 
-fn hide_claims(text: &str) -> String {
+pub(crate) fn hide_claims(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(at) = rest.find("cwc_") {
@@ -169,7 +198,7 @@ pub fn run(config: &Value, args: &Value) -> Result<String, String> {
         return Err("that text contains the Crosswalk key".to_string());
     }
     let checking = send.get("action").is_some_and(|a| a == "new");
-    let result = call(&key, tool, send, "45")?;
+    let result = call(config, tool, send, "45")?;
     if checking {
         crate::page::remember(config, &posts(&result));
     }
