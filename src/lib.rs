@@ -19,6 +19,7 @@ pub mod harness;
 pub mod identity;
 pub mod mailog;
 pub mod nick;
+pub mod page;
 pub mod presence;
 pub mod proto;
 pub mod routing;

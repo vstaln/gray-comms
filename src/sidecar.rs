@@ -13,6 +13,7 @@ pub static MANIFEST: LazyLock<Value> = LazyLock::new(|| {
         "commands": ["/comms"],
         "command_descriptions": {"/comms": "message other agents on the comms mesh"},
         "hooks": ["prompt/context"],
+        "pages": [crate::page::declared()],
         "tools": [
             {
                 "name": "comms_join",

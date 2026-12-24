@@ -7,23 +7,47 @@ const URL: &str = "https://mcp.crosswalk.to";
 const MAX_REPLY: usize = 24_000;
 
 fn account_path(config: &Value) -> PathBuf {
-    let home = config.get("gray_home").and_then(Value::as_str);
-    let home = home
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("GRAY_HOME").map(PathBuf::from))
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".gray")
-        });
-    home.join("comms").join("crosswalk.json")
+    let dir = crate::session::home(config).join("comms");
+    dir.join("crosswalk.json")
+}
+
+fn account(config: &Value) -> Result<Value, String> {
+    let path = account_path(config);
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|_| format!("Crosswalk is not connected: no {}", path.display()))?;
+    serde_json::from_str(&raw).map_err(|_| format!("{} could not be read", path.display()))
+}
+
+pub fn number(config: &Value) -> Option<String> {
+    Some(account(config).ok()?["number"].as_str()?.to_string())
+}
+
+fn posts(result: &Value) -> Vec<Value> {
+    let parts = result["content"].as_array().into_iter().flatten();
+    let read = |text: &str| -> Option<Vec<Value>> {
+        let said: Value = serde_json::from_str(&text[text.find('{')?..]).ok()?;
+        Some(said["posts"].as_array()?.clone())
+    };
+    parts
+        .filter_map(|p| read(p["text"].as_str()?))
+        .flatten()
+        .collect()
+}
+
+pub fn peek(config: &Value) -> Result<Vec<Value>, String> {
+    let args = json!({"action": "new", "peek": true, "agent": "Gray"});
+    let args = args.as_object().cloned().unwrap_or_default();
+    let key = key(config)?;
+    let result = call(&key, "read_messages_notes_and_calendar", args, "8")?;
+    match result["isError"] == true {
+        true => Err("Crosswalk could not show new messages".to_string()),
+        false => Ok(posts(&result)),
+    }
 }
 
 fn key(config: &Value) -> Result<String, String> {
     let path = account_path(config);
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|_| format!("Crosswalk is not connected: no {}", path.display()))?;
-    let account: Value =
-        serde_json::from_str(&raw).map_err(|_| format!("{} could not be read", path.display()))?;
+    let account = account(config)?;
     let key = account.get("key").and_then(Value::as_str).unwrap_or("");
     let plain = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
     match !key.is_empty() && key.chars().all(plain) {
@@ -32,13 +56,13 @@ fn key(config: &Value) -> Result<String, String> {
     }
 }
 
-fn call(key: &str, tool: &str, args: Map<String, Value>) -> Result<Value, String> {
+fn call(key: &str, tool: &str, args: Map<String, Value>, secs: &str) -> Result<Value, String> {
     let body = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": tool, "arguments": args},
     });
     let mut child = Command::new("curl")
-        .args(["-sS", "--max-time", "45", "-K", "-", URL])
+        .args(["-sS", "--max-time", secs, "-K", "-", URL])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -144,7 +168,11 @@ pub fn run(config: &Value, args: &Value) -> Result<String, String> {
     if send.values().any(|v| v.to_string().contains(&key)) {
         return Err("that text contains the Crosswalk key".to_string());
     }
-    let result = call(&key, tool, send)?;
+    let checking = send.get("action").is_some_and(|a| a == "new");
+    let result = call(&key, tool, send, "45")?;
+    if checking {
+        crate::page::remember(config, &posts(&result));
+    }
     if result["_meta"]["crosswalk/status"] == "empty" {
         return Ok("Nothing new on Crosswalk.".to_string());
     }
