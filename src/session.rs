@@ -504,6 +504,30 @@ fn shorts(ids: &[String]) -> HashMap<String, String> {
     out
 }
 
+fn idle_secs(last_ms: i64) -> u64 {
+    if last_ms > 0 {
+        ((now_ms() - last_ms).max(0) / 1000) as u64
+    } else {
+        0
+    }
+}
+
+fn status(busy: bool, last_ms: i64) -> Status {
+    match (busy, idle_secs(last_ms) > STALE_SECS) {
+        (_, true) => Status::Stale,
+        (true, false) => Status::Busy,
+        (false, false) => Status::Idle,
+    }
+}
+
+fn next_busy(e: &Entry, busy: bool) -> bool {
+    match e.role.as_str() {
+        "user" => true,
+        "assistant" => e.blocks.iter().any(|b| matches!(b, Block::Tool { .. })),
+        _ => busy,
+    }
+}
+
 fn build(id: String, path: &Path, pid: Option<u32>) -> Option<View> {
     let (cwd, model, origin, started_ms) = header(path)?;
     let list = entries(path);
@@ -514,11 +538,9 @@ fn build(id: String, path: &Path, pid: Option<u32>) -> Option<View> {
     let mut lines: Vec<Line> = Vec::new();
     let mut busy = false;
     for e in list.iter().filter(|e| !e.injected) {
-        let mut has_tool = false;
         for b in &e.blocks {
             match b {
                 Block::Tool { name, input } => {
-                    has_tool = true;
                     lines.push(Line {
                         clock: clock(e.at),
                         glyph: Glyph::Tool,
@@ -562,22 +584,10 @@ fn build(id: String, path: &Path, pid: Option<u32>) -> Option<View> {
                 }
             }
         }
-        busy = match e.role.as_str() {
-            "user" => true,
-            "assistant" => has_tool,
-            _ => busy,
-        };
+        busy = next_busy(e, busy);
     }
-    let idle_secs = if last_ms > 0 {
-        ((now_ms() - last_ms).max(0) / 1000) as u64
-    } else {
-        0
-    };
-    let status = match (busy, idle_secs > STALE_SECS) {
-        (_, true) => Status::Stale,
-        (true, false) => Status::Busy,
-        (false, false) => Status::Idle,
-    };
+    let idle_secs = idle_secs(last_ms);
+    let status = status(busy, last_ms);
     Some(View {
         short: id.clone(),
         id,
@@ -996,11 +1006,48 @@ pub fn short_for(config: &Value, id: &str) -> String {
         .unwrap_or_else(|| id.chars().take(MIN_SHORT).collect())
 }
 
-pub fn status_of(config: &Value, id: &str) -> Status {
-    let path = root(config).join(format!("{id}.jsonl"));
-    match build(id.to_string(), &path, None) {
-        Some(v) => v.status,
-        None => Status::Idle,
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Stamp {
+    file: u64,
+    at: i64,
+    size: u64,
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let at = meta.modified().ok()?;
+    #[cfg(unix)]
+    let file = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let file = 0;
+    Some(Stamp {
+        file,
+        at: at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64,
+        size: meta.len(),
+    })
+}
+
+#[derive(Default)]
+pub struct Watch {
+    seen: Option<Stamp>,
+    busy: bool,
+    last_ms: i64,
+}
+
+impl Watch {
+    pub fn status(&mut self, config: &Value, id: &str) -> Status {
+        let path = root(config).join(format!("{id}.jsonl"));
+        let stamp = stamp(&path);
+        if stamp.is_none() || stamp != self.seen {
+            let list = entries(&path);
+            self.busy = list
+                .iter()
+                .filter(|e| !e.injected)
+                .fold(false, |busy, e| next_busy(e, busy));
+            self.last_ms = list.last().map(|e| e.at).unwrap_or_default();
+            self.seen = stamp;
+        }
+        status(self.busy, self.last_ms)
     }
 }
 
