@@ -509,6 +509,7 @@ pub fn view(p: &Presence, tail: usize) -> View {
         },
         origin: p.harness.label().to_string(),
         status,
+        ended: !busy,
         idle_secs,
         want,
         did,

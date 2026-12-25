@@ -601,7 +601,7 @@ pub fn run(cmd: &Command, config_path: &Path) -> Result<(), String> {
             });
             println!(
                 "{}",
-                crate::sidecar::send_tool(&config, &Some(me), &mesh, &args)?
+                crate::sidecar::send_tool(&config, &Some(me.clone()), &mesh, &args, me.is_empty())?
             );
             Ok(())
         }

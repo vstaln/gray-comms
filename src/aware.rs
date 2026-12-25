@@ -61,7 +61,7 @@ pub fn block(config: &Value, me_id: &str, tail: usize, dir: Option<&str>) -> Opt
     };
     let mut others: Vec<&View> = views
         .iter()
-        .filter(|v| !v.me && v.status.fresh() && nearby(v))
+        .filter(|v| !v.me && !v.done() && nearby(v))
         .collect();
     if others.is_empty() {
         return None;

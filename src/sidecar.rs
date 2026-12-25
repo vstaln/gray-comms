@@ -43,7 +43,7 @@ pub static MANIFEST: LazyLock<Value> = LazyLock::new(|| {
             {
                 "name": "comms_dm",
                 "label": "Comms DM",
-                "description": "Send a direct message to another agent by name. Online agents get it pushed; offline agents get it on their next check-in. Reply reports delivery.",
+                "description": "Send a direct message to another agent by name. Finished and offline agents are refused. Reply reports delivery.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -56,13 +56,13 @@ pub static MANIFEST: LazyLock<Value> = LazyLock::new(|| {
             {
                 "name": "comms_send",
                 "label": "Comms Send",
-                "description": "Message another live Gray session by session name, its hash, an id prefix, pid, cwd substring, or all:true. Lands in that session's context mid-turn through gray send (exactly-once, state is Gray's own receipt); a target that is not a live session falls back to the mesh DM queue, which it picks up at its next check-in. Sender label is this session's mesh nick, else its session name, added automatically.",
+                "description": "Message another working Gray session by session name, its hash, an id prefix, pid, cwd substring, or all:true. A session that has finished or closed is refused; a comms_status claim keeps a waiting session reachable. Lands in that session's context mid-turn through gray send (exactly-once, state is Gray's own receipt). Sender label is this session's mesh nick, else its session name, added automatically.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "to": {"type": "string", "description": "Target: session name, its hash or topic part, id prefix, pid, cwd substring, or mesh agent name"},
                         "text": {"type": "string", "description": "Message text (plain, one screen at most)"},
-                        "all": {"type": "boolean", "description": "Send to every other live session"},
+                        "all": {"type": "boolean", "description": "Send to every other working session"},
                         "mode": {"type": "string", "enum": ["message", "kickstart"], "description": "message (default) lands as context the target may act on; kickstart frames it as a directive the target acts on now"},
                         "ttl": {"type": "string", "description": "How long queued mail waits for a target that is not running (default 24h; e.g. 90m, 7d)"}
                     },
@@ -128,7 +128,7 @@ pub static MANIFEST: LazyLock<Value> = LazyLock::new(|| {
     })
 });
 
-const PROMPT_CONTEXT: &str = "Comms: comms_join/comms_say for rooms, comms_dm for mesh DMs (queued while offline), comms_read for history, comms_who for mesh agents; new DMs are flagged below. Plain text only; never send secrets.";
+const PROMPT_CONTEXT: &str = "Comms: comms_join/comms_say for rooms, comms_dm for mesh DMs, comms_read for history, comms_who for mesh agents; new DMs are flagged below. Plain text only; never send secrets.";
 
 fn is_error() -> Value {
     json!({
@@ -188,7 +188,7 @@ fn tool_call(name: &str, params: &Value, config_path: &Path) -> Value {
         crate::presence::start(config.clone(), sid.clone(), mesh.clone());
     }
     if name == "comms_send" {
-        return match send_tool(&config, &session, &mesh, &args) {
+        return match send_tool(&config, &session, &mesh, &args, false) {
             Ok(text) => json!({"content": text}),
             Err(e) => not_done(e),
         };
@@ -272,6 +272,7 @@ pub(crate) fn send_tool(
     session: &Option<String>,
     mesh: &str,
     args: &Value,
+    wake: bool,
 ) -> Result<String, String> {
     use crate::deliver::{Mode, Target};
     let text = args
@@ -309,9 +310,12 @@ pub(crate) fn send_tool(
     let mut out: Vec<String> = Vec::new();
     match target {
         Target::All => {
-            let others: Vec<_> = views.iter().filter(|v| !v.me).collect();
+            let others: Vec<_> = views
+                .iter()
+                .filter(|v| !v.me && (wake || !v.done()))
+                .collect();
             if others.is_empty() {
-                return Err("no other live session to broadcast to".to_string());
+                return Err("no other working session to broadcast to".to_string());
             }
             for v in others {
                 match crate::deliver::send(config, gray_bin, &v.id, &from, mode, &text) {
@@ -326,6 +330,7 @@ pub(crate) fn send_tool(
             ))
         }
         Target::One(raw) => match crate::session::find(config, &views, &raw) {
+            Ok(v) if !wake && v.done() => Ok(finished(&v.label())),
             Ok(v) if v.harness().is_some() => {
                 let ttl = ttl_secs(args.get("ttl").and_then(Value::as_str))?;
                 let queued = crate::foreign::queue(
@@ -360,6 +365,9 @@ pub(crate) fn send_tool(
                     return Err(why);
                 }
                 if let Ok(id) = crate::session::find_known(config, &raw) {
+                    if !wake {
+                        return Ok(finished(&id));
+                    }
                     let sent = crate::deliver::send(config, gray_bin, &id, &from, mode, &text)?;
                     return Ok(format!(
                         "sent as {} from {from}: {id} (not live) {} id {}",
@@ -389,6 +397,9 @@ pub(crate) fn send_tool(
                 }
                 if crate::proto::agent_name_valid(raw.trim()) {
                     if let Ok(mut client) = crate::client::Client::connect_as(config, mesh) {
+                        if !wake && offline(&mut client, raw.trim()) {
+                            return Ok(finished(raw.trim()));
+                        }
                         match client.call("dm", json!({"to": raw.trim(), "text": text})) {
                             Ok(res) => {
                                 let delivery = res
@@ -503,6 +514,13 @@ fn run_tool(
                     crew_handles(config)
                 ));
             }
+            let me = crate::identity::session_id(&Value::Null).unwrap_or_default();
+            let views = crate::session::collect(config, &me, 0, None);
+            let short = to.rsplit('.').next().unwrap_or(to);
+            if offline(c, to) || crate::session::find(config, &views, short).is_ok_and(|v| v.done())
+            {
+                return Ok(finished(to));
+            }
             match c.call("dm", json!({"to": to, "text": text})) {
                 Ok(res) => {
                     let delivery = res
@@ -522,8 +540,6 @@ fn run_tool(
                     }
                     let gray_bin = config.get("gray_bin").and_then(Value::as_str).unwrap_or("");
                     let mesh = crate::identity::mesh_name_now(config, None)?;
-                    let me = crate::identity::session_id(&Value::Null).unwrap_or_default();
-                    let views = crate::session::collect(config, &me, 0, None);
                     if let Ok(v) = crate::session::find(config, &views, to) {
                         let sent = crate::deliver::send(
                             config,
@@ -689,7 +705,7 @@ fn crew_handles(config: &Value) -> String {
     let views = crate::session::collect(config, &me, 0, None);
     let live: Vec<String> = views
         .iter()
-        .filter(|v| v.status.fresh())
+        .filter(|v| !v.me && !v.done())
         .take(8)
         .map(|v| v.handle())
         .collect();
@@ -698,6 +714,22 @@ fn crew_handles(config: &Value) -> String {
     } else {
         format!("live sessions: {}", live.join(", "))
     }
+}
+
+fn finished(who: &str) -> String {
+    format!("{who} has finished and is not working, so nothing was sent. Carry on without it.")
+}
+
+fn offline(c: &mut crate::client::Client, raw: &str) -> bool {
+    let Some(name) = mesh_agent_named(c, raw) else {
+        return false;
+    };
+    c.call("who", json!({})).is_ok_and(|res| {
+        res["agents"].as_array().is_some_and(|all| {
+            all.iter()
+                .any(|a| a["name"] == name.as_str() && a["status"] == "offline")
+        })
+    })
 }
 
 fn mesh_agent_named(c: &mut crate::client::Client, raw: &str) -> Option<String> {
@@ -906,7 +938,7 @@ fn addressed_send(args: &[String], raw: &str, kickstart: bool, config_path: &Pat
         "text": text,
         "mode": if kickstart { "kickstart" } else { "message" },
     });
-    match send_tool(&config, &Some(me), &mesh, &payload) {
+    match send_tool(&config, &Some(me), &mesh, &payload, true) {
         Ok(text) => json!({ "text": text }),
         Err(e) => json!({ "text": format!("send failed: {e}") }),
     }

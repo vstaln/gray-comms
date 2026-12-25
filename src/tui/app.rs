@@ -460,7 +460,7 @@ impl App {
         let config = self.config.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let out = crate::sidecar::send_tool(&config, &session, &mesh, &args);
+            let out = crate::sidecar::send_tool(&config, &session, &mesh, &args, true);
             let _ = tx.send(out);
         });
         self.pending = Some(rx);
