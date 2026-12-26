@@ -1,6 +1,6 @@
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 const TAIL_MIN: u64 = 128 * 1024;
@@ -11,6 +11,7 @@ const MIN_SHORT: usize = 5;
 pub const STALE_SECS: u64 = 30 * 60;
 const DONE_SECS: u64 = 5 * 60;
 const NAME_MAX: usize = 48;
+const FROM: &str = "\u{21b3} from ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -1064,12 +1065,43 @@ fn sender_is(line: &str, me: &str) -> bool {
 
 pub fn exchanges(config: &Value, target: &str, me: &str) -> Vec<Exchange> {
     let path = root(config).join(format!("{target}.jsonl"));
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return Vec::new();
-    };
+    follow(&path, me, &mut Mark::default())
+}
+
+fn follow(path: &Path, me: &str, mark: &mut Mark) -> Vec<Exchange> {
     let mut out: Vec<Exchange> = Vec::new();
-    let mut open = false;
-    for e in read_window(&path, meta.len(), meta.len()) {
+    let Ok(mut log) = std::fs::File::open(path) else {
+        return out;
+    };
+    if edge(&mut log, mark.read) != mark.edge {
+        mark.read = 0;
+        mark.open = false;
+    }
+    if log.seek(SeekFrom::Start(mark.read)).is_err() {
+        return out;
+    }
+    if mark.open {
+        out.push(Exchange {
+            sent: String::new(),
+            reply: None,
+            reply_at: 0,
+        });
+    }
+    let mut lines = std::io::BufReader::with_capacity(64 * 1024, &log);
+    let mut line = Vec::new();
+    while lines.read_until(b'\n', &mut line).is_ok() && line.ends_with(b"\n") {
+        mark.read += line.len() as u64;
+        let text = String::from_utf8_lossy(&line).into_owned();
+        line.clear();
+        if !mark.open && !text.contains(FROM) {
+            continue;
+        }
+        let Some(e) = serde_json::from_str(&text)
+            .ok()
+            .and_then(|v| parse_entry(&v))
+        else {
+            continue;
+        };
         let texts: Vec<&str> = e
             .blocks
             .iter()
@@ -1082,10 +1114,10 @@ pub fn exchanges(config: &Value, target: &str, me: &str) -> Vec<Exchange> {
             let Some(first) = texts.first() else {
                 continue;
             };
-            if let Some(rest) = first.strip_prefix("\u{21b3} from ") {
+            if let Some(rest) = first.strip_prefix(FROM) {
                 let (sender, body) = rest.split_once('\n').unwrap_or((rest, ""));
-                open = sender_is(sender, me);
-                if open {
+                mark.open = sender_is(sender, me);
+                if mark.open {
                     out.push(Exchange {
                         sent: body.trim().to_string(),
                         reply: None,
@@ -1093,15 +1125,16 @@ pub fn exchanges(config: &Value, target: &str, me: &str) -> Vec<Exchange> {
                     });
                 }
             } else if !e.injected && !first.starts_with("[Context update]") {
-                open = false;
+                mark.open = false;
             }
-        } else if e.role == "assistant" && open && !texts.is_empty() {
+        } else if e.role == "assistant" && mark.open && !texts.is_empty() {
             if let Some(last) = out.last_mut() {
                 last.reply = Some(texts.join("\n\n"));
                 last.reply_at = e.at;
             }
         }
     }
+    mark.edge = edge(&mut log, mark.read);
     out
 }
 
@@ -1150,6 +1183,51 @@ fn replies_seen_path(config: &Value, me: &str) -> PathBuf {
         .join(format!("{me}.json"))
 }
 
+#[derive(Default)]
+struct Mark {
+    told: i64,
+    seen: Stamp,
+    read: u64,
+    edge: u64,
+    open: bool,
+}
+
+impl Mark {
+    fn load(v: Option<&Value>) -> Mark {
+        let int = |i: usize| v.and_then(|v| v.get(i)?.as_i64()).unwrap_or(0);
+        let big = |i: usize| v.and_then(|v| v.get(i)?.as_u64()).unwrap_or(0);
+        Mark {
+            told: int(0),
+            seen: Stamp {
+                at: int(1),
+                file: big(2),
+                size: big(3),
+            },
+            read: big(4),
+            edge: big(5),
+            open: big(6) == 1,
+        }
+    }
+
+    fn save(&self) -> Value {
+        let Stamp { file, at, size } = self.seen;
+        let open = u64::from(self.open);
+        serde_json::json!([self.told, at, file, size, self.read, self.edge, open])
+    }
+}
+
+fn edge(log: &mut std::fs::File, at: u64) -> u64 {
+    use std::hash::Hasher;
+    let from = at.saturating_sub(256);
+    let mut tail = Vec::new();
+    let mut hash = std::hash::DefaultHasher::new();
+    if log.seek(SeekFrom::Start(from)).is_ok() && log.take(at - from).read_to_end(&mut tail).is_ok()
+    {
+        hash.write(&tail);
+    }
+    hash.finish()
+}
+
 pub fn new_replies(config: &Value, me: &str) -> Vec<(String, String)> {
     let path = replies_seen_path(config, me);
     let mut seen: serde_json::Map<String, Value> = std::fs::read_to_string(&path)
@@ -1159,35 +1237,24 @@ pub fn new_replies(config: &Value, me: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
     let mut changed = false;
     for target in messaged_since(config, me, now_ms() - 24 * 3600 * 1000) {
-        let marks = seen.get(&target).and_then(Value::as_array);
-        let at = |i: usize| {
-            marks
-                .and_then(|m| m.get(i))
-                .and_then(Value::as_i64)
-                .unwrap_or(0)
-        };
-        let (mark, checked) = (at(0), at(1));
-        let mtime = std::fs::metadata(root(config).join(format!("{target}.jsonl")))
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        if mtime <= checked {
+        let mut mark = Mark::load(seen.get(&target));
+        let log = root(config).join(format!("{target}.jsonl"));
+        let Some(now) = stamp(&log).filter(|s| *s != mark.seen) else {
             continue;
-        }
-        let newest = exchanges(config, &target, me)
+        };
+        mark.seen = now;
+        let newest = follow(&log, me, &mut mark)
             .into_iter()
-            .rfind(|x| x.reply_at > mark);
-        changed = true;
-        seen.insert(target.clone(), serde_json::json!([mark, mtime]));
+            .rfind(|x| x.reply_at > mark.told);
         if let Some(x) = newest {
             found.push((
                 short_for(config, &target),
                 clip(x.reply.as_deref().unwrap_or(""), 80),
             ));
-            seen.insert(target, serde_json::json!([x.reply_at.max(mark), mtime]));
+            mark.told = x.reply_at;
         }
+        changed = true;
+        seen.insert(target, mark.save());
     }
     if changed {
         if let Some(parent) = path.parent() {
