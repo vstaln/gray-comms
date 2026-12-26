@@ -10,8 +10,8 @@ const RETRY_SECS: u64 = 15;
 
 static STARTED: OnceLock<()> = OnceLock::new();
 
-fn beat(config: &serde_json::Value, session_id: &str) -> Status {
-    crate::session::status_of(config, session_id)
+pub fn started() -> bool {
+    STARTED.get().is_some()
 }
 
 pub fn start(config: serde_json::Value, session_id: String, mesh: String) {
@@ -23,11 +23,12 @@ pub fn start(config: serde_json::Value, session_id: String, mesh: String) {
 
 fn run(config: serde_json::Value, session_id: String, mesh: String) {
     let mut last: Option<Status> = None;
+    let mut watch = crate::session::Watch::default();
     loop {
         if let Ok(mut c) = crate::client::Client::connect_as(&config, &mesh) {
             let mut tick: u32 = 0;
             loop {
-                let now = beat(&config, &session_id);
+                let now = watch.status(&config, &session_id);
                 let ok = if last != Some(now) || tick.is_multiple_of(REJOIN_TICKS) {
                     c.call("status", json!({"status": now.label()})).is_ok()
                 } else {

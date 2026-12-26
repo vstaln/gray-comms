@@ -97,6 +97,10 @@ pub enum Command {
         #[arg(long)]
         plain: bool,
     },
+    #[command(hide = true)]
+    Page {
+        args: Vec<String>,
+    },
     /// The interactive comms screen: sessions, tails, compose, mail.
     Tui,
     /// Name a session for the list and for `send` (a human label).
@@ -354,6 +358,7 @@ pub fn run(cmd: &Command, config_path: &Path) -> Result<(), String> {
                 run(&cli.command, &cfg)
             }
         }
+        Command::Page { args } => crate::page::run(&crate::config::load_config(config_path)?, args),
         Command::Manifest => {
             use clap::CommandFactory;
             let mut m = crate::sidecar::MANIFEST.clone();
@@ -596,7 +601,7 @@ pub fn run(cmd: &Command, config_path: &Path) -> Result<(), String> {
             });
             println!(
                 "{}",
-                crate::sidecar::send_tool(&config, &Some(me), &mesh, &args)?
+                crate::sidecar::send_tool(&config, &Some(me.clone()), &mesh, &args, me.is_empty())?
             );
             Ok(())
         }

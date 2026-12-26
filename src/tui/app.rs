@@ -150,6 +150,9 @@ impl App {
         }
         let keep = self.selected().map(|v| v.id.clone());
         self.views = crate::session::collect(&self.config, &self.me, TAIL, None);
+        for v in &mut self.views {
+            v.ctx_used = crate::session::last_ctx(&self.config, &v.id);
+        }
         self.build_rows();
         if let Some(id) = keep {
             if let Some(i) = self.selectable_ids().iter().position(|v| *v == id) {
@@ -460,7 +463,7 @@ impl App {
         let config = self.config.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let out = crate::sidecar::send_tool(&config, &session, &mesh, &args);
+            let out = crate::sidecar::send_tool(&config, &session, &mesh, &args, true);
             let _ = tx.send(out);
         });
         self.pending = Some(rx);

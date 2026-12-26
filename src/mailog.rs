@@ -64,7 +64,9 @@ pub fn recent(config: &Value, limit: usize) -> Vec<Entry> {
     };
     let mut out: Vec<Entry> = text
         .lines()
+        .rev()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .take(limit)
         .map(|v| Entry {
             at: v.get("at").and_then(Value::as_i64).unwrap_or_default(),
             from: v
@@ -94,8 +96,6 @@ pub fn recent(config: &Value, limit: usize) -> Vec<Entry> {
                 .to_string(),
         })
         .collect();
-    out.reverse();
-    out.truncate(limit);
     out.reverse();
     out
 }
