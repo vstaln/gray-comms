@@ -307,7 +307,7 @@ pub(crate) fn send_tool(
             ))
         }
         Target::One(raw) => match crate::session::find(config, &views, &raw) {
-            Ok(v) if !wake && v.done() => Ok(finished(&v.label())),
+            Ok(v) if !wake && v.done() => Ok(finished(v.label())),
             Ok(v) if v.harness().is_some() => {
                 let ttl = ttl_secs(args.get("ttl").and_then(Value::as_str))?;
                 let queued = crate::foreign::queue(
