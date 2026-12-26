@@ -232,7 +232,7 @@ fn parse_color(raw: &str, _vars: &Value) -> Option<Color> {
                 .collect();
             (d.len() == 3).then(|| Color::Rgb(d[0], d[1], d[2]))
         }
-        6 => {
+        6 if hex.is_ascii() => {
             let r = expand(&hex[0..2])?;
             let g = expand(&hex[2..4])?;
             let b = expand(&hex[4..6])?;
