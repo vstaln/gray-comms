@@ -10,6 +10,10 @@ const RETRY_SECS: u64 = 15;
 
 static STARTED: OnceLock<()> = OnceLock::new();
 
+pub fn started() -> bool {
+    STARTED.get().is_some()
+}
+
 pub fn start(config: serde_json::Value, session_id: String, mesh: String) {
     if STARTED.set(()).is_err() {
         return;

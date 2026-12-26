@@ -413,17 +413,13 @@ fn read_window(path: &Path, len: u64, window: u64) -> Vec<Entry> {
     if f.seek(SeekFrom::Start(start)).is_err() {
         return Vec::new();
     }
-    let mut buf = String::new();
-    if f.take(len - start).read_to_string(&mut buf).is_err() {
+    let mut buf = Vec::new();
+    if f.take(len - start).read_to_end(&mut buf).is_err() {
         return Vec::new();
     }
-    let mut lines: Vec<&str> = buf.lines().collect();
-    if start > 0 && !lines.is_empty() {
-        lines.remove(0);
-    }
-    lines
-        .iter()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    buf.split(|b| *b == b'\n')
+        .skip(usize::from(start > 0))
+        .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
         .filter_map(|v| parse_entry(&v))
         .collect()
 }
@@ -443,7 +439,8 @@ fn entries(path: &Path) -> Vec<Entry> {
     }
 }
 
-fn last_ctx(path: &Path) -> u64 {
+pub fn last_ctx(config: &Value, id: &str) -> u64 {
+    let path = root(config).join(format!("{id}.jsonl"));
     let Ok(mut f) = std::fs::File::open(path) else {
         return 0;
     };
@@ -532,7 +529,6 @@ fn next_busy(e: &Entry, busy: bool) -> bool {
 fn build(id: String, path: &Path, pid: Option<u32>) -> Option<View> {
     let (cwd, model, origin, started_ms) = header(path)?;
     let list = entries(path);
-    let ctx_used = last_ctx(path);
     let last_ms = list.last().map(|e| e.at).unwrap_or_default();
     let mut want = String::new();
     let mut did = String::new();
@@ -606,7 +602,7 @@ fn build(id: String, path: &Path, pid: Option<u32>) -> Option<View> {
         me: false,
         last_ms,
         run: String::new(),
-        ctx_used,
+        ctx_used: 0,
         started_ms,
     })
 }

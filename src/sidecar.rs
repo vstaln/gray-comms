@@ -752,9 +752,10 @@ fn format_messages(res: &Value) -> String {
 /// prompt.
 fn prompt_context(config_path: &Path, params: &Value) -> Value {
     let mut text = PROMPT_CONTEXT.to_string();
+    let config = crate::config::load_config(config_path);
     let arrived = (|| -> Option<Vec<Value>> {
-        let config = crate::config::load_config(config_path).ok()?;
-        let mut client = crate::client::Client::connect(&config).ok()?;
+        let config = config.as_ref().ok()?;
+        let mut client = crate::client::Client::connect(config).ok()?;
         let res = client
             .call("peek", json!({"unread": true, "limit": 20}))
             .ok()?;
@@ -791,7 +792,7 @@ fn prompt_context(config_path: &Path, params: &Value) -> Value {
             text.push_str(&note);
         }
     }
-    if let Ok(config) = crate::config::load_config(config_path) {
+    if let Ok(config) = config {
         if let Some(sid) = crate::identity::session_id(params) {
             let replies = crate::session::new_replies(&config, &sid);
             if !replies.is_empty() {
@@ -806,8 +807,10 @@ fn prompt_context(config_path: &Path, params: &Value) -> Value {
                     parts.join(" | ")
                 ));
             }
-            if let Ok(mesh) = crate::identity::mesh_name_now(&config, Some(&sid)) {
-                crate::presence::start(config.clone(), sid.clone(), mesh);
+            if !crate::presence::started() {
+                if let Ok(mesh) = crate::identity::mesh_name_now(&config, Some(&sid)) {
+                    crate::presence::start(config.clone(), sid.clone(), mesh);
+                }
             }
             if let Some(block) = crate::aware::block(&config, &sid, 3, None) {
                 if crate::aware::changed(&config, &sid, &block) {

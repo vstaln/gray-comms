@@ -150,6 +150,9 @@ impl App {
         }
         let keep = self.selected().map(|v| v.id.clone());
         self.views = crate::session::collect(&self.config, &self.me, TAIL, None);
+        for v in &mut self.views {
+            v.ctx_used = crate::session::last_ctx(&self.config, &v.id);
+        }
         self.build_rows();
         if let Some(id) = keep {
             if let Some(i) = self.selectable_ids().iter().position(|v| *v == id) {
