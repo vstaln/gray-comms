@@ -9,7 +9,7 @@ const RECAP_CHARS: usize = 90;
 const LINE_CHARS: usize = 88;
 const MIN_SHORT: usize = 5;
 pub const STALE_SECS: u64 = 30 * 60;
-const DONE_SECS: u64 = 5 * 60;
+const DONE_SECS: u64 = 4 * 60;
 const NAME_MAX: usize = 48;
 const FROM: &str = "\u{21b3} from ";
 
@@ -609,7 +609,11 @@ fn build(id: String, path: &Path, pid: Option<u32>) -> Option<View> {
 
 impl View {
     pub fn done(&self) -> bool {
-        self.claim.is_empty() && (!self.status.fresh() || self.ended && self.idle_secs > DONE_SECS)
+        if self.ended {
+            self.idle_secs > DONE_SECS
+        } else {
+            !self.status.fresh() && self.claim.is_empty()
+        }
     }
 }
 

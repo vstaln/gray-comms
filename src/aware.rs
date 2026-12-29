@@ -3,15 +3,20 @@ use std::path::PathBuf;
 
 use crate::session::{short_for, tilde, View};
 
-pub const MAX_CHARS: usize = 1200;
+pub const MAX_CHARS: usize = 1400;
 pub const MAX_SESSIONS: usize = 6;
 
 fn entry_head(v: &View) -> String {
+    let status = if v.done() {
+        "finished"
+    } else {
+        v.status.label()
+    };
     match v.harness() {
         Some(h) => format!(
             "• {} {} · {} · {} · {}",
             v.handle(),
-            v.status.label(),
+            status,
             h,
             v.short_model(),
             tilde(&v.cwd)
@@ -19,7 +24,7 @@ fn entry_head(v: &View) -> String {
         None => format!(
             "• {} {} · {} · {}",
             v.handle(),
-            v.status.label(),
+            status,
             v.short_model(),
             tilde(&v.cwd)
         ),
@@ -43,7 +48,7 @@ fn footer(me: &str, overflow: usize) -> String {
         ));
     }
     out.push_str(&format!(
-        "Message one: `kit comms_send --to <name> --text ...` (the name shown, a short id, a pid or a cwd substring all resolve; add `--mode kickstart` to direct). Claim what you are editing: `kit comms_status --text ...`. You are {me}."
+        "Message one: `kit comms_send --to <name> --text ...` (the name shown, a short id, a pid or a cwd substring all resolve; add `--mode kickstart` to direct), but only when it must act or answer: every message costs it a turn, so send no thanks or status updates. A finished one cannot be messaged. Claim what you are editing: `kit comms_status --text ...`. You are {me}."
     ));
     out
 }
@@ -61,7 +66,7 @@ pub fn block(config: &Value, me_id: &str, tail: usize, dir: Option<&str>) -> Opt
     };
     let mut others: Vec<&View> = views
         .iter()
-        .filter(|v| !v.me && !v.done() && nearby(v))
+        .filter(|v| !v.me && (!v.done() || !v.claim.is_empty()) && nearby(v))
         .collect();
     if others.is_empty() {
         return None;
@@ -135,10 +140,30 @@ fn hash(s: &str) -> u64 {
     h
 }
 
+fn gist(text: &str) -> String {
+    text.lines()
+        .filter_map(|line| {
+            if let Some(head) = line.strip_prefix("• ") {
+                return head.split(' ').next();
+            }
+            let claim = line.strip_prefix("  claim: ")?;
+            let age = |s: &str| {
+                s.strip_suffix("m)")
+                    .is_some_and(|n| n.parse::<u64>().is_ok())
+            };
+            Some(match claim.rsplit_once(" (") {
+                Some((said, rest)) if age(rest) => said,
+                _ => claim,
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn changed(config: &Value, session_id: &str, text: &str) -> bool {
     let dir = state_dir(config);
     let path = dir.join(format!("{session_id}.json"));
-    let digest = format!("{:016x}", hash(text));
+    let digest = format!("{:016x}", hash(&gist(text)));
     let prev = std::fs::read(&path)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
